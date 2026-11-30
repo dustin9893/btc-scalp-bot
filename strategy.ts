@@ -59,9 +59,11 @@ export interface Params {
 // Lab results behind these numbers (lab/run.mjs, 374 rolling 240-bar windows of the two dev windows and nine
 // past races): pure hold averaged -4.90 USDC with 62% capture of up-moves; a 150 bps trail with a 60-bar
 // breakout re-entry -4.15 with 64% and a better 10th percentile (-16.0 vs -19.9); cutting every slice into
-// whole 100-USDC orders and a 10-bar exit -3.79 with 69%. Every window made at least 22 counted fills.
+// whole 100-USDC orders and a 10-bar exit -3.79 with 69%; an exact endgame count, exit pieces at the
+// minimum + 0.05% and a spare last bar let the target drop to 21: -3.63, 70%. lab/stress.mjs: 6,528 runs
+// (4 random bars missing, the last one or two missing, depth halved): never fewer than 21 counted fills.
 export const SCALP_4H: Params = {
-  minFills: 23,
+  minFills: 21,
   sliceImpactBps: 2,
   exitBars: 10,
   startLong: true,
@@ -206,10 +208,14 @@ export class Rider {
     if (i > lastDecision) return [];
 
     const held = this.value(this.qty, this.close);
-    const exitStart = lastDecision - this.p.exitBars + 1;
+    // the exit is planned to end one bar early; the last decision bar is a spare that sells whatever a
+    // missing bar (no_bar) or a rejection left behind
+    const exitEnd = lastDecision - 1;
+    const exitStart = exitEnd - this.p.exitBars + 1;
     if (i >= exitStart) {
       this.done = true;
-      return this.sellSlice(held, i >= lastDecision, i, lastDecision);
+      if (this.qty > 0n) return this.sellSlice(held, i >= exitEnd, i, exitEnd);
+      return this.endgame(i, lastDecision);
     }
 
     this.decide(i, held);
@@ -316,7 +322,8 @@ export class Rider {
     const even = held / BigInt(Math.max(1, barsLeft));
     if (even > amt) amt = even;
     const scalp = this.minNotional > 1_000_000n;
-    const floor = (this.minNotional * 1005n) / 1000n;
+    // a piece worth the minimum plus 0.05% at the latest close: the most counted fills a position can give
+    const floor = (this.minNotional * 10005n) / 10000n;
     const out: Order[] = [];
     const sell = (q: bigint) => out.push({ side: 'sell', client_id: this.id('s'), symbol: this.sym, qty: q.toString(), max_slippage_bps: 400 });
     if (!scalp) {
@@ -348,11 +355,25 @@ export class Rider {
     return out;
   }
 
-  /** Fills the exit will make from here: one per minimum-size piece of what is held (the emptying piece included). */
+  /**
+   * Fills the exit will make from here, counted low on purpose: the exit gives one fill per minimum-size
+   * piece plus the emptying remainder (ceil(held / piece)); this counts floor(99% of held / piece), as if
+   * the price fell 1% before the exit and the remainder piece never came.
+   */
   private exitFills(held: bigint): number {
     if (this.qty === 0n) return 0;
-    const floor = (this.minNotional * 1005n) / 1000n;
-    return Math.max(1, Math.min(12, Number(held / floor)));
+    const floor = (this.minNotional * 10005n) / 10000n;
+    return Math.max(1, Math.min(11, Number((held * 99n) / 100n / floor)));
+  }
+
+  /**
+   * Flat inside the exit window (a stop sold the position late): the fill count is exact now, so if it is
+   * short of minFills, buy one minimum order while two decision bars remain; the next bar's exit sells it.
+   */
+  private endgame(i: number, lastDecision: number): Order[] {
+    if (this.minNotional <= 1_000_000n) return [];
+    if (this.fills >= this.p.minFills || i > lastDecision - 1 || this.cash < this.minNotional) return [];
+    return [{ side: 'buy', client_id: this.id('eg'), symbol: this.sym, notional_quote_units: this.minNotional.toString(), max_slippage_bps: 300 }];
   }
 
   /**
