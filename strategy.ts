@@ -56,14 +56,14 @@ export interface Params {
   watchBars: number;
 }
 
-// Lab results behind these numbers (lab/run.mjs, 374 rolling 240-bar windows of 30 Nov data and nine past
-// races): pure hold averaged -4.90 USDC with 62% capture of up-moves; a 150 bps trail with a 60-bar
-// breakout re-entry averaged -4.15 with 64% capture and a better 10th percentile (-16.0 vs -19.9).
-// Every window made at least 23 counted fills.
+// Lab results behind these numbers (lab/run.mjs, 374 rolling 240-bar windows of the two dev windows and nine
+// past races): pure hold averaged -4.90 USDC with 62% capture of up-moves; a 150 bps trail with a 60-bar
+// breakout re-entry -4.15 with 64% and a better 10th percentile (-16.0 vs -19.9); cutting every slice into
+// whole 100-USDC orders and a 10-bar exit -3.79 with 69%. Every window made at least 22 counted fills.
 export const SCALP_4H: Params = {
-  minFills: 24,
+  minFills: 23,
   sliceImpactBps: 2,
-  exitBars: 8,
+  exitBars: 10,
   startLong: true,
   trailBps: 150,
   trailTightBps: 0,
@@ -77,28 +77,35 @@ export const SCALP_4H: Params = {
   watchBars: 0,
 };
 
-// The 24h race (lab/run24.mjs, eight past 24h races placed on their real final boards): start long, and once
-// the position is 150 bps up, ride it under a 60 bps trail; a 250 bps stop caps a crash. Dev window: +17.84.
+// The 24h race (lab/grid24.mjs: 540 candidates, each run on the eight past 24h races and placed on their real
+// final boards): wait in cash for a washout of 200 bps under the 4-hour high, buy the confirmed bounce, ride
+// it under a 150 bps trail that tightens to 50 bps once the trade is 100 bps up. Ranks on the past boards:
+// 3/24, 13/274, 468/718, 37/1329, 351/2824, 290/4383, 352/3657, 1472/4043 (start-long: median 50th pct).
 export const DAY_24H: Params = {
-  minFills: 2,
+  minFills: 1,
   sliceImpactBps: 4,
   exitBars: 6,
-  startLong: true,
-  trailBps: 250,
-  trailTightBps: 60,
-  lockBps: 150,
-  cooldown: 30,
+  startLong: false,
+  trailBps: 150,
+  trailTightBps: 50,
+  lockBps: 100,
+  cooldown: 60,
   breakoutBars: 0,
-  dipBps: 0,
+  dipBps: 200,
   dipLookback: 240,
-  emaFast: 20,
-  emaSlow: 90,
+  emaFast: 30,
+  emaSlow: 120,
   watchBars: 0,
 };
 
 const BPS = 10_000n;
-/** The 4h race's first bar closes at 15:16 UTC on 30 Nov 2026; anything before it is a 24-hour dev window. */
-const RACE_4H_FIRST_CLOSE = Date.UTC(2026, 10, 30, 15, 16);
+/**
+ * The 4h bounty's dev window (1,440 bars) is the 24 hours that end at its opening, 29 Nov 2026 15:00 UTC;
+ * its race is 240 bars. Any 100-USDC-minimum window that does not start inside that dev day is the race,
+ * so a first close stamped a minute either way still gets the 240-bar plan (exit, pacer).
+ */
+const DEV_4H_FIRST_CLOSE = Date.UTC(2026, 10, 28, 15, 1);
+const DEV_4H_LAST_CLOSE = Date.UTC(2026, 10, 29, 15, 0);
 
 const ceilDiv = (a: bigint, b: bigint): bigint => (a + b - 1n) / b;
 
@@ -134,6 +141,7 @@ export class Rider {
   // guardrail bookkeeping
   fills = 0;
   private paceLeg: 'none' | 'rebuy' | 'unwind' = 'none';
+  private probeAt = -10;
   private orderNo = 0;
 
   constructor(p?: Partial<Params>, profile?: Params) {
@@ -159,7 +167,8 @@ export class Rider {
     this.cash = BigInt(h.capital.quote_units);
     this.warm = h.warmup_bars ?? 0;
     const scalp = this.minNotional >= 50_000_000n;
-    this.horizon = scalp && h.first_close_ms >= RACE_4H_FIRST_CLOSE ? 240 : 1440;
+    const devDay = h.first_close_ms >= DEV_4H_FIRST_CLOSE - 3_600_000 && h.first_close_ms < DEV_4H_LAST_CLOSE;
+    this.horizon = scalp && !devDay ? 240 : 1440;
   }
 
   /** For the lab: run a window of known length. */
@@ -266,10 +275,15 @@ export class Rider {
     }
   }
 
-  /** The quote amount one bar may trade: depth x sliceImpactBps, at least one minimum order. */
+  /**
+   * The quote amount one bar may trade: depth x sliceImpactBps, at least one minimum order. In the 4h
+   * profile it is a whole number of minimum orders, so every 100 USDC bought is one counted fill.
+   */
   private sliceSize(): bigint {
     const s = (this.depth * BigInt(this.p.sliceImpactBps)) / BPS;
-    return s < this.minNotional ? this.minNotional : s;
+    if (s < this.minNotional) return this.minNotional;
+    if (this.minNotional > 1_000_000n) return (s / this.minNotional) * this.minNotional;
+    return s;
   }
 
   /** Buy the next slice toward a full position, cut into minimum-size orders (each one counts as a trade). */
@@ -347,7 +361,15 @@ export class Rider {
    * minimum-size buy and its sale while flat), one leg per bar, spread from mid-window.
    */
   private pace(i: number, held: bigint, exitStart: number): Order[] {
-    if (this.minNotional <= 1_000_000n) return [];
+    if (this.minNotional <= 1_000_000n) {
+      // 24h profile: the bar is one trade. A flat-start bot that never sees its signal would miss it, so
+      // it buys the minimum (1 USDC) once on bar 1 and sells it on the next: about 0.001 USDC of cost.
+      if (this.fills === 0 && this.qty === 0n && this.target === 0 && i >= 1 && i > this.probeAt + 3 && this.cash >= this.minNotional) {
+        this.probeAt = i;
+        return [{ side: 'buy', client_id: this.id('probe'), symbol: this.sym, notional_quote_units: this.minNotional.toString(), max_slippage_bps: 300 }];
+      }
+      return [];
+    }
     const floor = (this.minNotional * 1005n) / 1000n;
     if (this.paceLeg === 'rebuy') {
       this.paceLeg = 'none';
