@@ -14,15 +14,19 @@ on stdin/stdout, runs on Node 22 with the standard library only, and never touch
 
 ## What it does
 
-- **Holds the market when it is worth holding.** It goes long on the first batch, because over a few hours
-  a long-only bot can only earn what the asset gives, and every round trip costs money.
-- **Leaves when the trend breaks.** 4h race: a 150 bps trailing stop under the best close since entry, then a
-  re-entry only on a new 60-bar closing high with the 8/30 EMA trend up. 24h race: once the position is
-  150 bps up it rides under a 60 bps trail; a 250 bps stop caps a crash.
-- **Pays as little as possible for every move.** Each bar trades at most about 2 bps of the pool's depth
-  (the latest close's depth), so a full position is built and unwound over several bars instead of paying
-  15 bps of impact in one fill. The final exit is spread over the last 8 decision bars, never left to the
-  window's forced sale.
+- **4h race: holds the market when it is worth holding.** It goes long on the first batch, because over a
+  few hours a long-only bot can only earn what the asset gives, and every round trip costs money. It leaves
+  on a 150 bps trailing stop under the best close since entry and comes back only on a new 60-bar closing
+  high with the 8/30 EMA trend up.
+- **24h race: buys the washout, not the trend.** It waits in cash for a fall of 200 bps under the 4-hour
+  high, buys once a bounce is confirmed (close above the 30-bar EMA, two rising closes, 15 bps off the
+  low), and rides it under a 150 bps trail that tightens to 50 bps once the trade is 100 bps up. Placed on
+  the real final boards of the eight past 24h races, this rule ranked 3/24, 37/1329 and 290/4383 among
+  others; a 1-USDC probe round trip makes the one-trade bar if no washout ever comes.
+- **Pays as little as possible for every move.** Each bar trades about 2 bps of the pool's depth (the
+  latest close's depth), in whole 100-USDC orders, so a full position is built and unwound over about ten
+  bars instead of paying 15 bps of impact in one fill. The final exit is spread over the last 10 decision
+  bars, never left to the window's forced sale.
 - **Makes the 4h race's 20-trade bar for free.** Each bar's slice is cut into 100-USDC orders (every filled
   order is one trade, and slicing inside one reply costs the same as one order). A pacer counts the fills
   made plus those the exit will make, and only if the total would fall short of 24 does it add the cheapest
@@ -53,9 +57,11 @@ constant-product impact against the bar's depth) on 374 rolling 4-hour windows o
 | 4h profile | mean PnL | median | 10th pct | up-move capture | min trades |
 |---|---|---|---|---|---|
 | pure hold | -4.90 | -3.50 | -19.91 | 62% | 23 |
-| **Low-Friction Rider** | **-4.15** | **-3.46** | **-16.04** | **64%** | **23** |
+| hold + trail + breakout re-entry | -4.15 | -3.46 | -16.04 | 64% | 23 |
+| **Low-Friction Rider (100-USDC slices, 10-bar exit)** | **-3.79** | **-3.05** | **-16.15** | **69%** | **22** |
 
 (November 2026 was a falling month for BTC, so every long-only rule averages below zero there.)
-Dev windows: +7.55 USDC on the 4h race's, +17.84 USDC on the 24h race's.
+Dev windows, as the kit's own grader scores them: +7.70 USDC on the 4h race's (40 trades), +3.95 USDC on
+the 24h race's (11 trades).
 
 MIT licensed.
