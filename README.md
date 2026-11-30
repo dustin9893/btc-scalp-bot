@@ -27,10 +27,12 @@ on stdin/stdout, runs on Node 22 with the standard library only, and never touch
   latest close's depth), in whole 100-USDC orders, so a full position is built and unwound over about ten
   bars instead of paying 15 bps of impact in one fill. The final exit is spread over the last 10 decision
   bars, never left to the window's forced sale.
-- **Makes the 4h race's 20-trade bar for free.** Each bar's slice is cut into 100-USDC orders (every filled
-  order is one trade, and slicing inside one reply costs the same as one order). A pacer counts the fills
-  made plus those the exit will make, and only if the total would fall short of 24 does it add the cheapest
-  round trips there are.
+- **Makes the 4h race's 20-trade bar almost for free.** Each bar's slice is cut into 100-USDC orders (every
+  filled order is one trade, and slicing inside one reply costs the same as one order); the exit sells
+  pieces worth the minimum plus 0.05%. A pacer counts the fills made plus a deliberately low estimate of
+  those the exit will make, and only if the total would fall short of 21 does it add the cheapest round
+  trips there are. The exit ends one bar early, so a missing last bar cannot strand its orders, and a flat
+  endgame tops the exact count up if a late stop sold the position.
 
 ## Files
 
@@ -58,10 +60,13 @@ constant-product impact against the bar's depth) on 374 rolling 4-hour windows o
 |---|---|---|---|---|---|
 | pure hold | -4.90 | -3.50 | -19.91 | 62% | 23 |
 | hold + trail + breakout re-entry | -4.15 | -3.46 | -16.04 | 64% | 23 |
-| **Low-Friction Rider (100-USDC slices, 10-bar exit)** | **-3.79** | **-3.05** | **-16.15** | **69%** | **22** |
+| 100-USDC slices, 10-bar exit, fill target 23 | -3.79 | -3.05 | -16.15 | 69% | 22 |
+| **Low-Friction Rider (exact endgame count, fill target 21)** | **-3.63** | **-2.86** | **-15.76** | **70%** | **21** |
 
 (November 2026 was a falling month for BTC, so every long-only rule averages below zero there.)
-Dev windows, as the kit's own grader scores them: +7.70 USDC on the 4h race's (40 trades), +3.95 USDC on
-the 24h race's (11 trades).
+On a flat tape the whole 4h plan (in, out, trade count) costs 1.75 USDC. Trade-count stress: 6,528 replays
+with 4 random bars missing, the last bar or the last two missing, or the pool's depth halved; none made
+fewer than 21 counted fills. Dev windows, as the kit's own grader scores them: +7.66 USDC on the 4h
+race's (40 trades), +3.95 USDC on the 24h race's (11 trades).
 
 MIT licensed.
